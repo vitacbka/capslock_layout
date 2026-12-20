@@ -10,8 +10,8 @@ use std::sync::atomic::{
 };
 
 use windows_sys::Win32::Foundation::{
-    BOOL, COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND,
-    LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    BOOL, COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HINSTANCE,
+    HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -75,6 +75,18 @@ const OSD_DURATION_SLOW_ID: usize = 1040;
 const OSD_CUSTOM_POS_ID: usize = 1050;
 const OSD_RESET_POS_ID: usize = 1051;
 const OSD_ANY_SWITCH_ID: usize = 1052;
+const ISLAND_ID: usize = 1060;
+const ISLAND_ANIMATION_NONE_ID: usize = 1061;
+const ISLAND_ANIMATION_SLIDE_ID: usize = 1062;
+const ISLAND_ANIMATION_BOUNCE_ID: usize = 1063;
+const ISLAND_MODE_FLAGS_ID: usize = 1064;
+const ISLAND_MODE_TEXT_ID: usize = 1065;
+const ISLAND_MODE_BOTH_ID: usize = 1066;
+const ISLAND_SIZE_75_ID: usize = 1067;
+const ISLAND_SIZE_LAST_ID: usize = 1070;
+const ISLAND_GLASS_ID: usize = 1071;
+const ISLAND_BLACK_ID: usize = 1072;
+const ISLAND_ATTACH_ID: usize = 1073;
 const OSD_SHOW_MESSAGE: u32 = WM_APP + 4;
 // Carries the language that was explicitly set (Caps Lock), so the OSD never
 // has to guess it from a foreground window that may not have caught up yet.
@@ -93,6 +105,9 @@ const OSD_FADE_TIMER: usize = 2;
 const OSD_HIDE_TIMER: usize = 3;
 const OSD_FADE_FRAME_MS: u32 = 16;
 const OSD_FADE_STEPS: usize = 10;
+const ISLAND_ENTER_TIMER: usize = 4;
+const ISLAND_ENTER_STEPS: usize = 8;
+const ISLAND_ENTER_FRAME_MS: u32 = 12;
 const OSD_MONITOR_ALL: u16 = 0;
 const OSD_MONITOR_CURSOR: u16 = 1;
 const OSD_MONITOR_ACTIVE: u16 = 2;
@@ -112,6 +127,11 @@ const OSD_DURATION_VERY_FAST: u16 = 0;
 const OSD_DURATION_FAST: u16 = 1;
 const OSD_DURATION_NORMAL: u16 = 2;
 const OSD_DURATION_SLOW: u16 = 3;
+const ISLAND_ANIMATION_NONE: u16 = 0;
+const ISLAND_ANIMATION_SLIDE: u16 = 1;
+const ISLAND_ANIMATION_BOUNCE: u16 = 2;
+const ISLAND_BACKGROUND_GLASS: u16 = 0;
+const ISLAND_BACKGROUND_BLACK: u16 = 1;
 const MAX_OSD_WINDOWS: usize = 16;
 const OSD_RADIUS: i32 = 16;
 const OSD_FILL_ALPHA: u8 = 222;
@@ -175,6 +195,17 @@ static OSD_CUSTOM_Y: [AtomicI32; MAX_OSD_WINDOWS] =
 static OSD_CUSTOM_ENABLED: AtomicBool = AtomicBool::new(false);
 // Show OSD on any layout change (Alt+Shift, Win+Space, …), not only Caps Lock.
 static OSD_ANY_SWITCH: AtomicBool = AtomicBool::new(true);
+static ISLAND_ENABLED: AtomicBool = AtomicBool::new(false);
+static ISLAND_ANIMATION: AtomicU16 = AtomicU16::new(ISLAND_ANIMATION_SLIDE);
+static ISLAND_MODE: AtomicU16 = AtomicU16::new(OSD_MODE_BOTH);
+static ISLAND_SIZE_PERCENT: AtomicU16 = AtomicU16::new(100);
+static ISLAND_BACKGROUND: AtomicU16 = AtomicU16::new(ISLAND_BACKGROUND_GLASS);
+static ISLAND_ATTACHED: AtomicBool = AtomicBool::new(true);
+static ISLAND_TARGET_Y: [AtomicI32; MAX_OSD_WINDOWS] =
+    [const { AtomicI32::new(0) }; MAX_OSD_WINDOWS];
+static ISLAND_START_Y: [AtomicI32; MAX_OSD_WINDOWS] =
+    [const { AtomicI32::new(0) }; MAX_OSD_WINDOWS];
+static ISLAND_ENTER_STEP: AtomicUsize = AtomicUsize::new(0);
 // The layout this app has just asked Windows to apply, and until when that
 // request may still be in flight. While a switch is pending the foreground
 // layout still reports the OLD language; reading it and switching again would
@@ -407,6 +438,44 @@ fn valid_osd_size(value: u16) -> u16 {
     } else {
         100
     }
+}
+
+fn valid_island_mode(value: u16) -> u16 {
+    valid_osd_mode(value)
+}
+
+fn valid_island_size(value: u16) -> u16 {
+    if matches!(value, 75 | 100 | 125 | 150) {
+        value
+    } else {
+        100
+    }
+}
+
+fn valid_island_background(value: u16) -> u16 {
+    if value == ISLAND_BACKGROUND_BLACK {
+        value
+    } else {
+        ISLAND_BACKGROUND_GLASS
+    }
+}
+
+fn island_size_options() -> [(&'static str, u16); 4] {
+    [("75%", 75), ("100%", 100), ("125%", 125), ("150%", 150)]
+}
+
+fn island_size_id(percent: u16) -> usize {
+    ISLAND_SIZE_75_ID
+        + island_size_options()
+            .iter()
+            .position(|(_, v)| *v == percent)
+            .unwrap_or(1)
+}
+
+fn island_size_from_id(id: usize) -> Option<u16> {
+    (ISLAND_SIZE_75_ID..=ISLAND_SIZE_LAST_ID)
+        .contains(&id)
+        .then(|| island_size_options()[id - ISLAND_SIZE_75_ID].1)
 }
 
 fn osd_size_options() -> [(&'static str, u16); 4] {
@@ -1526,6 +1595,7 @@ struct CachedFrame {
     mode: u16,
     size_percent: u16,
     uk: bool,
+    background: u16,
     pixels: Vec<u32>,
     width: i32,
     height: i32,
@@ -1536,8 +1606,22 @@ static CACHED_FRAMES: [Mutex<Option<CachedFrame>>; MAX_OSD_WINDOWS] =
 
 /// Rebuilds the cached content when a setting or the language changed.
 unsafe fn update_cached_frame(index: usize, width: i32, height: i32, language: u16) {
-    let mode = OSD_MODE.load(Ordering::Relaxed);
-    let size_percent = OSD_SIZE_PERCENT.load(Ordering::Relaxed);
+    let island = ISLAND_ENABLED.load(Ordering::Relaxed);
+    let mode = if island {
+        ISLAND_MODE.load(Ordering::Relaxed)
+    } else {
+        OSD_MODE.load(Ordering::Relaxed)
+    };
+    let size_percent = if island {
+        ISLAND_SIZE_PERCENT.load(Ordering::Relaxed)
+    } else {
+        OSD_SIZE_PERCENT.load(Ordering::Relaxed)
+    };
+    let background = if island {
+        ISLAND_BACKGROUND.load(Ordering::Relaxed)
+    } else {
+        ISLAND_BACKGROUND_GLASS
+    };
     let uk = is_uk_flag(ENGLISH_FLAG_SETTING.load(Ordering::Relaxed) as u32);
     let mut slot = CACHED_FRAMES[index]
         .lock()
@@ -1551,29 +1635,32 @@ unsafe fn update_cached_frame(index: usize, width: i32, height: i32, language: u
             && frame.mode == mode
             && frame.size_percent == size_percent
             && frame.uk == uk
+            && frame.background == background
         {
             return;
         }
         let mut pixels = slot.take().unwrap().pixels;
         pixels.resize((width * height) as usize, 0);
-        paint_content(&mut pixels, width, height, language, mode, uk);
+        paint_content(&mut pixels, width, height, language, mode, uk, background);
         *slot = Some(CachedFrame {
             language,
             mode,
             size_percent,
             uk,
+            background,
             pixels,
             width,
             height,
         });
     } else {
         let mut pixels = vec![0u32; (width * height) as usize];
-        paint_content(&mut pixels, width, height, language, mode, uk);
+        paint_content(&mut pixels, width, height, language, mode, uk, background);
         *slot = Some(CachedFrame {
             language,
             mode,
             size_percent,
             uk,
+            background,
             pixels,
             width,
             height,
@@ -1582,12 +1669,34 @@ unsafe fn update_cached_frame(index: usize, width: i32, height: i32, language: u
 }
 
 /// Glass, flag and text - everything that stays still while the OSD fades.
-fn paint_content(pixels: &mut [u32], width: i32, height: i32, language: u16, mode: u16, uk: bool) {
+fn paint_content(
+    pixels: &mut [u32],
+    width: i32,
+    height: i32,
+    language: u16,
+    mode: u16,
+    uk: bool,
+    background: u16,
+) {
     let pointer = pixels.as_mut_ptr();
     unsafe {
-        paint_glass(pointer, width, height);
+        if background == ISLAND_BACKGROUND_BLACK {
+            paint_black_panel(pointer, width, height);
+        } else {
+            paint_glass(pointer, width, height);
+        }
         draw_osd_content(null_mut(), pointer, width, height, language, mode, uk);
         clear_progress_band(pointer, width, height);
+    }
+}
+
+unsafe fn paint_black_panel(pixels: *mut u32, width: i32, height: i32) {
+    for y in 0..height {
+        for x in 0..width {
+            let glass = osd_glass_pixel(x, y, width, height);
+            let alpha = glass >> 24;
+            *pixels.offset((y * width + x) as isize) = alpha << 24;
+        }
     }
 }
 
@@ -1743,24 +1852,48 @@ unsafe fn place_osd(window: HWND, x: i32, y: i32, width: i32, height: i32, radiu
 /// window may still report the old layout, which made the OSD contradict the
 /// tray icon.
 unsafe fn show_osd(language: u16) {
-    if !OSD_ENABLED.load(Ordering::Relaxed) {
+    let island = ISLAND_ENABLED.load(Ordering::Relaxed);
+    if !OSD_ENABLED.load(Ordering::Relaxed) && !island {
         return;
     }
     let language = flag_language(language);
     OSD_LANGUAGE.store(language, Ordering::Relaxed);
-    OSD_VISIBLE.store(true, Ordering::Relaxed);
+    let was_visible = OSD_VISIBLE.swap(true, Ordering::Relaxed);
     OSD_FADING.store(false, Ordering::Relaxed);
     OSD_OPACITY.store(255, Ordering::Relaxed);
     let main_window = WINDOW.load(Ordering::Relaxed);
     KillTimer(main_window, OSD_FADE_TIMER);
+    KillTimer(main_window, ISLAND_ENTER_TIMER);
 
-    let mode = OSD_MODE.load(Ordering::Relaxed);
-    let corner = OSD_CORNER.load(Ordering::Relaxed);
-    let size_percent = OSD_SIZE_PERCENT.load(Ordering::Relaxed);
+    let mode = if island {
+        ISLAND_MODE.load(Ordering::Relaxed)
+    } else {
+        OSD_MODE.load(Ordering::Relaxed)
+    };
+    let corner = if island {
+        OSD_CORNER_TOP
+    } else {
+        OSD_CORNER.load(Ordering::Relaxed)
+    };
+    let size_percent = if island {
+        ISLAND_SIZE_PERCENT.load(Ordering::Relaxed)
+    } else {
+        OSD_SIZE_PERCENT.load(Ordering::Relaxed)
+    };
     let base_width = osd_width_for(mode, size_percent);
     let base_height = base_width / 3;
-    let choice = OSD_MONITOR.load(Ordering::Relaxed);
-    let target = osd_monitor();
+    let choice = if island {
+        OSD_MONITOR_ACTIVE
+    } else {
+        OSD_MONITOR.load(Ordering::Relaxed)
+    };
+    let target = if island {
+        foreground_monitor()
+    } else {
+        osd_monitor()
+    };
+    let animate_entry =
+        island && !was_visible && ISLAND_ANIMATION.load(Ordering::Relaxed) != ISLAND_ANIMATION_NONE;
 
     let mut state = OsdEnumState {
         monitors: [null_mut(); MAX_OSD_WINDOWS],
@@ -1773,7 +1906,18 @@ unsafe fn show_osd(language: u16) {
         &mut state as *mut _ as isize,
     );
 
-    let geometry_key = ((mode as u64) << 48) | ((size_percent as u64) << 32);
+    // Keep the island's geometry distinct from a regular OSD that happens to
+    // use the same dimensions and top position during prewarming.
+    let background = if island {
+        ISLAND_BACKGROUND.load(Ordering::Relaxed)
+    } else {
+        ISLAND_BACKGROUND_GLASS
+    };
+    let attached = ISLAND_ATTACHED.load(Ordering::Relaxed);
+    let geometry_key = (((mode as u64) + if island { 8 } else { 0 }) << 48)
+        | ((size_percent as u64) << 32)
+        | ((background as u64) << 28)
+        | ((attached as u64) << 27);
     let mut visible_count = 0;
     for (index, monitor) in state.monitors[..state.count].iter().copied().enumerate() {
         let selected = choice == OSD_MONITOR_ALL || monitor == target;
@@ -1804,14 +1948,60 @@ unsafe fn show_osd(language: u16) {
                 height,
                 work,
             );
-            let (x, y) = custom.unwrap_or_else(|| osd_position(corner, work, width, height));
+            let (x, y) = if island && attached {
+                (
+                    (work.left + work.right - width) / 2,
+                    work.top + (8.0 * scale).round() as i32,
+                )
+            } else if island {
+                custom.unwrap_or_else(|| {
+                    (
+                        (work.left + work.right - width) / 2,
+                        work.top + (8.0 * scale).round() as i32,
+                    )
+                })
+            } else {
+                custom.unwrap_or_else(|| osd_position(corner, work, width, height))
+            };
+            ISLAND_TARGET_Y[index].store(y, Ordering::Relaxed);
+            let start_y = if animate_entry {
+                y - height - (8.0 * scale).round() as i32
+            } else {
+                y
+            };
+            ISLAND_START_Y[index].store(start_y, Ordering::Relaxed);
             place_osd(
                 window,
                 x,
-                y,
+                start_y,
                 width,
                 height,
                 (OSD_RADIUS as f32 * scale) as i32,
+            );
+        }
+        if animate_entry {
+            let mut rect: RECT = zeroed();
+            GetWindowRect(window, &mut rect);
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                rect.left,
+                ISLAND_START_Y[index].load(Ordering::Relaxed),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        } else if island && attached {
+            let mut rect: RECT = zeroed();
+            GetWindowRect(window, &mut rect);
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                rect.left,
+                ISLAND_TARGET_Y[index].load(Ordering::Relaxed),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
         OSD_WINDOW_LANGUAGE[index].store(language, Ordering::Relaxed);
@@ -1841,6 +2031,10 @@ unsafe fn show_osd(language: u16) {
         OSD_VISIBLE.store(false, Ordering::Relaxed);
         return;
     }
+    if animate_entry {
+        ISLAND_ENTER_STEP.store(0, Ordering::Relaxed);
+        SetTimer(main_window, ISLAND_ENTER_TIMER, ISLAND_ENTER_FRAME_MS, None);
+    }
     SetTimer(
         main_window,
         OSD_HIDE_TIMER,
@@ -1856,8 +2050,17 @@ unsafe fn show_osd(language: u16) {
 /// where the window had to be created and painted on the switch itself.
 unsafe fn prewarm_osd() {
     let language = foreground_language();
-    let mode = OSD_MODE.load(Ordering::Relaxed);
-    let size_percent = OSD_SIZE_PERCENT.load(Ordering::Relaxed);
+    let island = ISLAND_ENABLED.load(Ordering::Relaxed);
+    let mode = if island {
+        ISLAND_MODE.load(Ordering::Relaxed)
+    } else {
+        OSD_MODE.load(Ordering::Relaxed)
+    };
+    let size_percent = if island {
+        ISLAND_SIZE_PERCENT.load(Ordering::Relaxed)
+    } else {
+        OSD_SIZE_PERCENT.load(Ordering::Relaxed)
+    };
     let base_width = osd_width_for(mode, size_percent);
     let base_height = base_width / 3;
     let corner = OSD_CORNER.load(Ordering::Relaxed);
@@ -1873,7 +2076,16 @@ unsafe fn prewarm_osd() {
         &mut state as *mut _ as isize,
     );
 
-    let geometry_key = ((mode as u64) << 48) | ((size_percent as u64) << 32);
+    let background = if island {
+        ISLAND_BACKGROUND.load(Ordering::Relaxed)
+    } else {
+        ISLAND_BACKGROUND_GLASS
+    };
+    let attached = ISLAND_ATTACHED.load(Ordering::Relaxed);
+    let geometry_key = ((mode as u64) << 48)
+        | ((size_percent as u64) << 32)
+        | ((background as u64) << 28)
+        | ((attached as u64) << 27);
     for (index, monitor) in state.monitors[..state.count].iter().copied().enumerate() {
         let window = osd_window(index);
         if window.is_null() {
@@ -1895,7 +2107,21 @@ unsafe fn prewarm_osd() {
                 height,
                 work,
             );
-            let (x, y) = custom.unwrap_or_else(|| osd_position(corner, work, width, height));
+            let (x, y) = if island && attached {
+                (
+                    (work.left + work.right - width) / 2,
+                    work.top + (8.0 * scale).round() as i32,
+                )
+            } else if island {
+                custom.unwrap_or_else(|| {
+                    (
+                        (work.left + work.right - width) / 2,
+                        work.top + (8.0 * scale).round() as i32,
+                    )
+                })
+            } else {
+                custom.unwrap_or_else(|| osd_position(corner, work, width, height))
+            };
             place_osd(
                 window,
                 x,
@@ -2065,10 +2291,46 @@ fn now_ms() -> u32 {
     unsafe { GetTickCount() }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IslandState {
+    visible: bool,
+    language: u16,
+    hide_at: u32,
+}
+
+#[cfg(test)]
+impl IslandState {
+    fn switch(&mut self, language: u16, now: u32, duration_ms: u32) {
+        self.visible = true;
+        self.language = flag_language(language);
+        self.hide_at = now.wrapping_add(duration_ms.max(1));
+    }
+
+    fn tick(&mut self, now: u32) -> bool {
+        if self.visible && now.wrapping_sub(self.hide_at) < 0x8000_0000 {
+            self.visible = false;
+        }
+        self.visible
+    }
+}
+
+fn island_slide_y(start: i32, target: i32, step: usize) -> i32 {
+    start + (target - start) * step.min(ISLAND_ENTER_STEPS) as i32 / ISLAND_ENTER_STEPS as i32
+}
+
+fn island_bounce_y(start: i32, target: i32, step: usize) -> i32 {
+    let progress = step.min(ISLAND_ENTER_STEPS) as f32 / ISLAND_ENTER_STEPS as f32;
+    let shifted = progress - 1.0;
+    let eased = 1.0 + 2.70158 * shifted.powi(3) + 1.70158 * shifted.powi(2);
+    (start as f32 + (target - start) as f32 * eased).round() as i32
+}
+
 unsafe fn hide_osd() {
     let main_window = WINDOW.load(Ordering::Relaxed);
     KillTimer(main_window, OSD_FADE_TIMER);
     KillTimer(main_window, OSD_HIDE_TIMER);
+    KillTimer(main_window, ISLAND_ENTER_TIMER);
     OSD_VISIBLE.store(false, Ordering::Relaxed);
     OSD_FADING.store(false, Ordering::Relaxed);
     OSD_OPACITY.store(255, Ordering::Relaxed);
@@ -2120,10 +2382,20 @@ unsafe extern "system" fn osd_proc(
 ) -> LRESULT {
     let index = osd_window_index(window);
     match message {
-        WM_NCHITTEST if OSD_CUSTOM_ENABLED.load(Ordering::Relaxed) => HTCAPTION as LRESULT,
+        WM_NCHITTEST
+            if OSD_CUSTOM_ENABLED.load(Ordering::Relaxed)
+                || (ISLAND_ENABLED.load(Ordering::Relaxed)
+                    && !ISLAND_ATTACHED.load(Ordering::Relaxed)) =>
+        {
+            HTCAPTION as LRESULT
+        }
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-        WM_LBUTTONDOWN if OSD_CUSTOM_ENABLED.load(Ordering::Relaxed) => {
+        WM_LBUTTONDOWN
+            if OSD_CUSTOM_ENABLED.load(Ordering::Relaxed)
+                || (ISLAND_ENABLED.load(Ordering::Relaxed)
+                    && !ISLAND_ATTACHED.load(Ordering::Relaxed)) =>
+        {
             if let Some(index) = index {
                 OSD_DRAG_OFFSET_X[index].store(
                     (lparam as u32 & 0xffff) as u16 as i16 as i32,
@@ -2138,8 +2410,11 @@ unsafe extern "system" fn osd_proc(
             }
             0
         }
-        WM_MOUSEMOVE if OSD_CUSTOM_ENABLED.load(Ordering::Relaxed)
-            && index.is_some_and(|i| OSD_DRAGGING[i].load(Ordering::Relaxed)) =>
+        WM_MOUSEMOVE
+            if (OSD_CUSTOM_ENABLED.load(Ordering::Relaxed)
+                || (ISLAND_ENABLED.load(Ordering::Relaxed)
+                    && !ISLAND_ATTACHED.load(Ordering::Relaxed)))
+                && index.is_some_and(|i| OSD_DRAGGING[i].load(Ordering::Relaxed)) =>
         {
             let index = index.unwrap();
             let mut point: POINT = zeroed();
@@ -2212,6 +2487,10 @@ unsafe fn build_menu() -> HMENU {
     let osd_mode_menu = CreatePopupMenu();
     let osd_size_menu = CreatePopupMenu();
     let osd_duration_menu = CreatePopupMenu();
+    let island_menu = CreatePopupMenu();
+    let island_mode_menu = CreatePopupMenu();
+    let island_size_menu = CreatePopupMenu();
+    let island_background_menu = CreatePopupMenu();
     if menu.is_null()
         || behavior_menu.is_null()
         || flag_menu.is_null()
@@ -2222,6 +2501,10 @@ unsafe fn build_menu() -> HMENU {
         || osd_mode_menu.is_null()
         || osd_size_menu.is_null()
         || osd_duration_menu.is_null()
+        || island_menu.is_null()
+        || island_mode_menu.is_null()
+        || island_size_menu.is_null()
+        || island_background_menu.is_null()
     {
         return menu;
     }
@@ -2418,6 +2701,135 @@ unsafe fn build_menu() -> HMENU {
     );
     AppendMenuW(
         menu,
+        MF_STRING
+            | if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_ID,
+        wide("Dynamic Island при смене раскладки").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING
+            | if ISLAND_ANIMATION.load(Ordering::Relaxed) == ISLAND_ANIMATION_NONE {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_ANIMATION_NONE_ID,
+        wide("Dynamic Island: без анимации").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING
+            | if ISLAND_ANIMATION.load(Ordering::Relaxed) == ISLAND_ANIMATION_SLIDE {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_ANIMATION_SLIDE_ID,
+        wide("Dynamic Island: выезд сверху").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING
+            | if ISLAND_ANIMATION.load(Ordering::Relaxed) == ISLAND_ANIMATION_BOUNCE {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_ANIMATION_BOUNCE_ID,
+        wide("Dynamic Island: пружинное появление").as_ptr(),
+    );
+    let island_mode = ISLAND_MODE.load(Ordering::Relaxed);
+    for (id, value, label) in [
+        (ISLAND_MODE_FLAGS_ID, OSD_MODE_FLAGS, "Только флаг"),
+        (ISLAND_MODE_TEXT_ID, OSD_MODE_TEXT, "Только название"),
+        (ISLAND_MODE_BOTH_ID, OSD_MODE_BOTH, "Флаг и название"),
+    ] {
+        AppendMenuW(
+            island_mode_menu,
+            MF_STRING | if island_mode == value { MF_CHECKED } else { 0 },
+            id,
+            wide(label).as_ptr(),
+        );
+    }
+    AppendMenuW(
+        island_menu,
+        MF_POPUP,
+        island_mode_menu as usize,
+        wide("Содержимое").as_ptr(),
+    );
+    let island_size = ISLAND_SIZE_PERCENT.load(Ordering::Relaxed);
+    for (label, value) in island_size_options() {
+        AppendMenuW(
+            island_size_menu,
+            MF_STRING | if island_size == value { MF_CHECKED } else { 0 },
+            island_size_id(value),
+            wide(label).as_ptr(),
+        );
+    }
+    AppendMenuW(
+        island_menu,
+        MF_POPUP,
+        island_size_menu as usize,
+        wide("Размер").as_ptr(),
+    );
+    let island_background = ISLAND_BACKGROUND.load(Ordering::Relaxed);
+    AppendMenuW(
+        island_background_menu,
+        MF_STRING
+            | if island_background == ISLAND_BACKGROUND_GLASS {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_GLASS_ID,
+        wide("Матовое стекло").as_ptr(),
+    );
+    AppendMenuW(
+        island_background_menu,
+        MF_STRING
+            | if island_background == ISLAND_BACKGROUND_BLACK {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_BLACK_ID,
+        wide("Чёрный").as_ptr(),
+    );
+    AppendMenuW(
+        island_menu,
+        MF_POPUP,
+        island_background_menu as usize,
+        wide("Фон").as_ptr(),
+    );
+    AppendMenuW(
+        island_menu,
+        MF_STRING
+            | if ISLAND_ATTACHED.load(Ordering::Relaxed) {
+                MF_CHECKED
+            } else {
+                0
+            },
+        ISLAND_ATTACH_ID,
+        wide(if ISLAND_ATTACHED.load(Ordering::Relaxed) {
+            "Открепить от верхнего края"
+        } else {
+            "Прикрепить к верхнему краю"
+        })
+        .as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_POPUP,
+        island_menu as usize,
+        wide("Настройки Dynamic Island").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
         MF_POPUP,
         osd_menu as usize,
         wide("OSD настройки").as_ptr(),
@@ -2471,7 +2883,7 @@ unsafe fn show_menu(window: HWND) {
 /// Toggles that change the menu label must be opened again so the new state
 /// is visible; the screenshot harness relies on this too.
 fn rebuilds_menu(command: usize) -> bool {
-    command == OSD_ID || command == FLOATING_ID
+    command == OSD_ID || command == FLOATING_ID || command == ISLAND_ID
 }
 
 unsafe extern "system" fn window_proc(
@@ -2531,6 +2943,37 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_TIMER if wparam == ISLAND_ENTER_TIMER => {
+            let step = ISLAND_ENTER_STEP.fetch_add(1, Ordering::Relaxed) + 1;
+            for index in 0..MAX_OSD_WINDOWS {
+                let window = OSD_WINDOWS[index].load(Ordering::Relaxed);
+                if window.is_null() || IsWindowVisible(window) == 0 {
+                    continue;
+                }
+                let start = ISLAND_START_Y[index].load(Ordering::Relaxed);
+                let target = ISLAND_TARGET_Y[index].load(Ordering::Relaxed);
+                let y = if ISLAND_ANIMATION.load(Ordering::Relaxed) == ISLAND_ANIMATION_BOUNCE {
+                    island_bounce_y(start, target, step)
+                } else {
+                    island_slide_y(start, target, step)
+                };
+                let mut rect: RECT = zeroed();
+                GetWindowRect(window, &mut rect);
+                SetWindowPos(
+                    window,
+                    HWND_TOPMOST,
+                    rect.left,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            if step >= ISLAND_ENTER_STEPS {
+                KillTimer(WINDOW.load(Ordering::Relaxed), ISLAND_ENTER_TIMER);
+            }
+            0
+        }
         WM_TIMER => {
             let now = now_ms();
             // While a Caps Lock switch is still landing, the foreground window
@@ -2564,7 +3007,10 @@ unsafe extern "system" fn window_proc(
             // tick (4 times a second) kept calling SetWindowPos/InvalidateRect
             // and made the app lag more and more over time. Once a second is
             // enough - a topmost window rarely loses its z-order.
-            if POLL_TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(POLL_TICKS_PER_REFRESH) {
+            if POLL_TICKS
+                .fetch_add(1, Ordering::Relaxed)
+                .is_multiple_of(POLL_TICKS_PER_REFRESH)
+            {
                 refresh_floating();
                 // The tray icon also does not need a full rebuild unless the
                 // language actually changed; set_flag already deduplicates, but
@@ -2677,7 +3123,7 @@ unsafe fn handle_command(window: HWND, command: usize) {
             drop_cached_flag_icons();
             CURRENT_LANGUAGE.store(0, Ordering::Relaxed);
             set_flag(window, foreground_language());
-            if OSD_ENABLED.load(Ordering::Relaxed) {
+            if OSD_ENABLED.load(Ordering::Relaxed) || ISLAND_ENABLED.load(Ordering::Relaxed) {
                 PostMessageW(window, OSD_SHOW_MESSAGE, 0, 0);
             }
         }
@@ -2704,8 +3150,76 @@ unsafe fn handle_command(window: HWND, command: usize) {
             if enabled {
                 // Immediate feedback that the OSD is back.
                 show_osd(foreground_language());
+            } else if !ISLAND_ENABLED.load(Ordering::Relaxed) {
+                hide_osd();
+            }
+        }
+        ISLAND_ID => {
+            let enabled = !ISLAND_ENABLED.load(Ordering::Relaxed);
+            ISLAND_ENABLED.store(enabled, Ordering::Relaxed);
+            write_setting("DynamicIslandEnabled", enabled as u32);
+            if enabled || OSD_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
             } else {
                 hide_osd();
+            }
+        }
+        ISLAND_ANIMATION_NONE_ID | ISLAND_ANIMATION_SLIDE_ID | ISLAND_ANIMATION_BOUNCE_ID => {
+            let animation = match command {
+                ISLAND_ANIMATION_SLIDE_ID => ISLAND_ANIMATION_SLIDE,
+                ISLAND_ANIMATION_BOUNCE_ID => ISLAND_ANIMATION_BOUNCE,
+                _ => ISLAND_ANIMATION_NONE,
+            };
+            ISLAND_ANIMATION.store(animation, Ordering::Relaxed);
+            write_setting("DynamicIslandAnimation", animation as u32);
+            if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
+            }
+        }
+        ISLAND_MODE_FLAGS_ID | ISLAND_MODE_TEXT_ID | ISLAND_MODE_BOTH_ID => {
+            let mode = match command {
+                ISLAND_MODE_FLAGS_ID => OSD_MODE_FLAGS,
+                ISLAND_MODE_TEXT_ID => OSD_MODE_TEXT,
+                _ => OSD_MODE_BOTH,
+            };
+            ISLAND_MODE.store(mode, Ordering::Relaxed);
+            write_setting("DynamicIslandMode", mode as u32);
+            if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
+            }
+        }
+        _ if island_size_from_id(command).is_some() => {
+            let percent = island_size_from_id(command).unwrap();
+            ISLAND_SIZE_PERCENT.store(percent, Ordering::Relaxed);
+            write_setting("DynamicIslandSize", percent as u32);
+            if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
+            }
+        }
+        ISLAND_GLASS_ID | ISLAND_BLACK_ID => {
+            let background = if command == ISLAND_BLACK_ID {
+                ISLAND_BACKGROUND_BLACK
+            } else {
+                ISLAND_BACKGROUND_GLASS
+            };
+            ISLAND_BACKGROUND.store(background, Ordering::Relaxed);
+            write_setting("DynamicIslandBackground", background as u32);
+            if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
+            }
+        }
+        ISLAND_ATTACH_ID => {
+            let attached = !ISLAND_ATTACHED.load(Ordering::Relaxed);
+            ISLAND_ATTACHED.store(attached, Ordering::Relaxed);
+            write_setting("DynamicIslandAttached", attached as u32);
+            if attached {
+                for index in 0..MAX_OSD_WINDOWS {
+                    OSD_CUSTOM_X[index].store(i32::MIN, Ordering::Relaxed);
+                    OSD_CUSTOM_Y[index].store(i32::MIN, Ordering::Relaxed);
+                }
+            }
+            if ISLAND_ENABLED.load(Ordering::Relaxed) {
+                show_osd(foreground_language());
             }
         }
         _ if osd_monitor_from_id(command).is_some() => {
@@ -2820,6 +3334,39 @@ fn main() {
             Ordering::Relaxed,
         );
         OSD_ENABLED.store(read_setting("OsdEnabled", 1) != 0, Ordering::Relaxed);
+        ISLAND_ENABLED.store(
+            read_setting("DynamicIslandEnabled", 0) != 0,
+            Ordering::Relaxed,
+        );
+        let island_animation =
+            read_setting("DynamicIslandAnimation", ISLAND_ANIMATION_SLIDE as u32) as u16;
+        ISLAND_ANIMATION.store(
+            if island_animation <= ISLAND_ANIMATION_BOUNCE {
+                island_animation
+            } else {
+                ISLAND_ANIMATION_SLIDE
+            },
+            Ordering::Relaxed,
+        );
+        ISLAND_MODE.store(
+            valid_island_mode(read_setting("DynamicIslandMode", OSD_MODE_BOTH as u32) as u16),
+            Ordering::Relaxed,
+        );
+        ISLAND_SIZE_PERCENT.store(
+            valid_island_size(read_setting("DynamicIslandSize", 100) as u16),
+            Ordering::Relaxed,
+        );
+        ISLAND_BACKGROUND.store(
+            valid_island_background(read_setting(
+                "DynamicIslandBackground",
+                ISLAND_BACKGROUND_GLASS as u32,
+            ) as u16),
+            Ordering::Relaxed,
+        );
+        ISLAND_ATTACHED.store(
+            read_setting("DynamicIslandAttached", 1) != 0,
+            Ordering::Relaxed,
+        );
         OSD_MONITOR.store(
             valid_osd_monitor_mode(read_setting("OsdMonitor", OSD_MONITOR_CURSOR as u32) as u16),
             Ordering::Relaxed,
@@ -2920,7 +3467,9 @@ fn main() {
         }
         // Create the OSD windows and render their first frame now, so the very
         // first layout switch - including on a second monitor - is instant.
-        prewarm_osd();
+        if OSD_ENABLED.load(Ordering::Relaxed) || ISLAND_ENABLED.load(Ordering::Relaxed) {
+            prewarm_osd();
+        }
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0);
         if hook.is_null() {
@@ -3258,7 +3807,7 @@ fn custom_position(
 /// `WM_INPUTLANGCHANGE` shows the OSD only when the user asked for it: with
 /// "show on any switch" off, the Caps Lock path alone owns the OSD.
 fn shows_osd_for_external_switch(any_switch: bool) -> bool {
-    any_switch
+    any_switch || ISLAND_ENABLED.load(Ordering::Relaxed)
 }
 
 /// The polled detector used by the timer: an external switch is a language

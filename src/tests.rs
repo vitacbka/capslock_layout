@@ -34,7 +34,11 @@ fn ignores_the_layout_change_windows_echoes_after_caps_lock() {
     // Caps Lock switched at 10_000; the system reports the change 5 ms later.
     // That echo must not restart the OSD with a stale language.
     assert!(!should_show_for_report(10_005, 10_000, 0));
-    assert!(!should_show_for_report(10_000 + OSD_DUPLICATE_MS - 1, 10_000, 0));
+    assert!(!should_show_for_report(
+        10_000 + OSD_DUPLICATE_MS - 1,
+        10_000,
+        0
+    ));
     // Clearly later, it is a real, separate change (for example the Win+Space
     // hotkey), so it does get its own OSD.
     assert!(should_show_for_report(10_000 + OSD_DUPLICATE_MS, 10_000, 0));
@@ -66,7 +70,11 @@ fn measures_time_across_the_tick_counter_wrap() {
     let before = u32::MAX - 10;
     assert_eq!(elapsed_ms(wrap, before), 11);
     let long_ago = u32::MAX - 1000;
-    assert!(should_show_for_report(wrap, long_ago, long_ago.wrapping_sub(5)));
+    assert!(should_show_for_report(
+        wrap,
+        long_ago,
+        long_ago.wrapping_sub(5)
+    ));
     assert!(!should_show_for_report(wrap, before, long_ago));
 }
 
@@ -133,14 +141,20 @@ fn scales_the_floating_window_without_changing_the_tray_icon() {
 fn names_the_layout_like_the_kde_osd() {
     assert_eq!(osd_short_name(RUSSIAN), "\u{0420}\u{0423}\u{0421}");
     assert_eq!(osd_short_name(ENGLISH), "ENG");
-    assert_eq!(osd_full_name(RUSSIAN), "\u{0420}\u{0443}\u{0441}\u{0441}\u{043a}\u{0438}\u{0439}");
+    assert_eq!(
+        osd_full_name(RUSSIAN),
+        "\u{0420}\u{0443}\u{0441}\u{0441}\u{043a}\u{0438}\u{0439}"
+    );
     assert_eq!(osd_full_name(ENGLISH), "English");
 }
 
 #[test]
 fn keeps_only_known_osd_settings() {
     assert_eq!(valid_osd_monitor_mode(OSD_MONITOR_ALL), OSD_MONITOR_ALL);
-    assert_eq!(valid_osd_monitor_mode(OSD_MONITOR_ACTIVE), OSD_MONITOR_ACTIVE);
+    assert_eq!(
+        valid_osd_monitor_mode(OSD_MONITOR_ACTIVE),
+        OSD_MONITOR_ACTIVE
+    );
     assert_eq!(valid_osd_monitor_mode(9), OSD_MONITOR_CURSOR);
     for (_, corner) in osd_corner_options() {
         assert_eq!(valid_osd_corner(corner), corner);
@@ -162,7 +176,10 @@ fn keeps_only_known_osd_settings() {
 fn maps_every_osd_menu_entry_to_its_setting() {
     for (label, corner) in osd_corner_options() {
         assert!(!label.is_empty());
-        assert_eq!(osd_corner_id(corner), OSD_CORNER_TOP_LEFT_ID + corner as usize);
+        assert_eq!(
+            osd_corner_id(corner),
+            OSD_CORNER_TOP_LEFT_ID + corner as usize
+        );
         assert_eq!(osd_corner_from_id(osd_corner_id(corner)), Some(corner));
     }
     assert_eq!(osd_corner_from_id(OSD_MODE_FLAGS_ID), None);
@@ -277,7 +294,10 @@ fn draws_a_readable_glass_panel() {
     // anti-aliased arc in the corner.
     let fill = osd_glass_pixel(120, 40, 240, 80);
     let edge = osd_glass_pixel(40, 0, 240, 80);
-    assert!(edge >> 24 < fill >> 24, "the outer row blends into the desktop");
+    assert!(
+        edge >> 24 < fill >> 24,
+        "the outer row blends into the desktop"
+    );
     assert_eq!(osd_glass_pixel(120, -1, 240, 80) & 0xff00_0000, 0);
     let feathered = osd_glass_pixel(0, 40, 240, 80);
     assert!(feathered >> 24 > 0 && feathered >> 24 < fill >> 24);
@@ -326,17 +346,26 @@ fn uses_a_dragged_position_while_it_is_on_screen() {
         bottom: 1040,
     };
     // Inside the work area: the manual spot wins.
-    assert_eq!(custom_position(true, 500, 300, 240, 80, work), Some((500, 300)));
+    assert_eq!(
+        custom_position(true, 500, 300, 240, 80, work),
+        Some((500, 300))
+    );
     // Disabled: fall back to the corner.
     assert_eq!(custom_position(false, 500, 300, 240, 80, work), None);
     // Never dragged: fall back to the corner.
-    assert_eq!(custom_position(true, i32::MIN, i32::MIN, 240, 80, work), None);
+    assert_eq!(
+        custom_position(true, i32::MIN, i32::MIN, 240, 80, work),
+        None
+    );
     // Dragged off the monitor (e.g. a display that was unplugged): fall back.
     assert_eq!(custom_position(true, -500, 300, 240, 80, work), None);
     assert_eq!(custom_position(true, 2000, 300, 240, 80, work), None);
     assert_eq!(custom_position(true, 500, 1200, 240, 80, work), None);
     // Partly on screen is still usable.
-    assert_eq!(custom_position(true, -100, 300, 240, 80, work), Some((-100, 300)));
+    assert_eq!(
+        custom_position(true, -100, 300, 240, 80, work),
+        Some((-100, 300))
+    );
 }
 
 #[test]
@@ -413,8 +442,24 @@ fn draws_different_pixels_for_russian_and_english() {
     let (width, height) = (120, 40);
     let mut russian = vec![0u32; (width * height) as usize];
     let mut english = vec![0u32; (width * height) as usize];
-    paint_content(&mut russian, width, height, RUSSIAN, OSD_MODE_FLAGS, false);
-    paint_content(&mut english, width, height, ENGLISH, OSD_MODE_FLAGS, false);
+    paint_content(
+        &mut russian,
+        width,
+        height,
+        RUSSIAN,
+        OSD_MODE_FLAGS,
+        false,
+        ISLAND_BACKGROUND_GLASS,
+    );
+    paint_content(
+        &mut english,
+        width,
+        height,
+        ENGLISH,
+        OSD_MODE_FLAGS,
+        false,
+        ISLAND_BACKGROUND_GLASS,
+    );
     assert_ne!(russian, english, "the flag must change between RU and EN");
 }
 
@@ -431,4 +476,97 @@ fn offers_fade_options_from_very_fast_to_slow() {
     for (_, value) in osd_duration_options() {
         assert_eq!(osd_duration_from_id(osd_duration_id(value)), Some(value));
     }
+}
+
+#[test]
+fn dynamic_island_tracks_one_thousand_rapid_caps_lock_switches() {
+    let mut island = IslandState::default();
+    let start = u32::MAX - 10_000;
+    for press in 0..1_000u32 {
+        let now = start.wrapping_add(press * 25);
+        let expected = if press % 2 == 0 { ENGLISH } else { RUSSIAN };
+        island.switch(expected, now, 700);
+        assert!(
+            island.tick(now.wrapping_add(24)),
+            "island hid during rapid switches at press {press}"
+        );
+        assert_eq!(
+            island.language,
+            flag_language(expected),
+            "wrong flag at press {press}"
+        );
+        assert_eq!(island.hide_at, now.wrapping_add(700));
+    }
+
+    let last_switch = start.wrapping_add(999 * 25);
+    assert!(island.tick(last_switch.wrapping_add(699)));
+    assert!(!island.tick(last_switch.wrapping_add(700)));
+    assert!(!island.visible);
+}
+
+#[test]
+fn dynamic_island_slide_animation_reaches_its_target_without_overshooting() {
+    let (start, target) = (-72, 18);
+    let mut previous = start;
+    for step in 1..=ISLAND_ENTER_STEPS {
+        let y = island_slide_y(start, target, step);
+        assert!(y > previous);
+        assert!(y <= target);
+        previous = y;
+    }
+    assert_eq!(previous, target);
+    assert_eq!(
+        island_slide_y(start, target, ISLAND_ENTER_STEPS + 10),
+        target
+    );
+}
+
+#[test]
+fn dynamic_island_spring_animation_overshoots_then_settles() {
+    let (start, target) = (-72, 18);
+    let positions: Vec<i32> = (0..=ISLAND_ENTER_STEPS)
+        .map(|step| island_bounce_y(start, target, step))
+        .collect();
+    assert_eq!(positions[0], start);
+    assert!(positions.iter().any(|position| *position > target));
+    assert_eq!(positions[ISLAND_ENTER_STEPS], target);
+}
+
+#[test]
+fn dynamic_island_uses_flags_for_russian_us_and_uk_layouts() {
+    assert_eq!(flag_language(RUSSIAN), RUSSIAN);
+    assert_eq!(flag_language(ENGLISH), ENGLISH);
+    assert_eq!(flag_language(0x0809), ENGLISH);
+}
+
+#[test]
+fn validates_dynamic_island_content_size_and_background_settings() {
+    assert_eq!(valid_island_mode(OSD_MODE_FLAGS), OSD_MODE_FLAGS);
+    assert_eq!(valid_island_mode(OSD_MODE_TEXT), OSD_MODE_TEXT);
+    assert_eq!(valid_island_mode(OSD_MODE_BOTH), OSD_MODE_BOTH);
+    assert_eq!(valid_island_mode(99), OSD_MODE_BOTH);
+    for (_, size) in island_size_options() {
+        assert_eq!(valid_island_size(size), size);
+        assert_eq!(island_size_from_id(island_size_id(size)), Some(size));
+    }
+    assert_eq!(valid_island_size(42), 100);
+    assert_eq!(
+        valid_island_background(ISLAND_BACKGROUND_BLACK),
+        ISLAND_BACKGROUND_BLACK
+    );
+    assert_eq!(valid_island_background(42), ISLAND_BACKGROUND_GLASS);
+}
+
+#[test]
+fn black_dynamic_island_background_keeps_rounded_alpha_mask() {
+    let (width, height) = (120, 40);
+    let mut pixels = vec![0u32; (width * height) as usize];
+    unsafe {
+        paint_black_panel(pixels.as_mut_ptr(), width, height);
+    }
+    let centre = pixels[(height / 2 * width + width / 2) as usize];
+    let corner = pixels[0];
+    assert_eq!(centre & 0x00ff_ffff, 0);
+    assert!(centre >> 24 > 200);
+    assert!(corner >> 24 < centre >> 24);
 }
